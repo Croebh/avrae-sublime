@@ -50,6 +50,8 @@ class gvarUpdateCommand(sublime_plugin.WindowCommand):
         gvarID = gvarID.group(0)
         # First we need to get the full information on the gvar, 
         get, getStatus = avraeREST("GET", "customizations/gvars/" + gvarID, ttl_hash=get_ttl_hash(5))
+        if getStatus not in (200, 201):
+          return
         # then update it with your new info and push it back
         newPayload = get.json()
         newPayload.update({"value":payload})
@@ -99,6 +101,8 @@ class gvarGetCommand(sublime_plugin.WindowCommand):
           gvar = gvar.group(0)
           if len(gvar)==36:
             get, getStatus = avraeREST("GET", "customizations/gvars/" + gvar, ttl_hash=get_ttl_hash(5))
+            if getStatus not in (200, 201):
+              return
             if view.file_name() and gvar in view.file_name():
               view.run_command('select_all')
               view.run_command('right_delete')
@@ -129,6 +133,8 @@ class collectionGet(sublime_plugin.WindowCommand):
     if text:
       view = self.window.active_view()
       get, getStatus = avraeREST("GET", "workshop/collection/" + text + '/full', ttl_hash=get_ttl_hash(5))
+      if getStatus not in (200, 201):
+        return
       view.set_syntax_file("Packages/Avrae Utilities/Draconic.sublime-syntax")
       data = get.json()['data']
       id_dict = {"name": data['name'], 
@@ -197,6 +203,8 @@ class workshopInformationGet(sublime_plugin.WindowCommand):
     if content_id:
       view = self.window.active_view()
       get, getStatus = avraeREST("GET", "workshop/collection/{}/full".format(content_id), ttl_hash=get_ttl_hash(5))
+      if getStatus not in (200, 201):
+        return
       data = get.json()['data']
       self.name = data['name']
       if os.path.split(self.file_name)[1].lower() == 'readme.md':
@@ -273,6 +281,8 @@ class workshopContentGet(sublime_plugin.WindowCommand):
     if content_id:
       view = self.window.active_view()
       get, getStatus = avraeREST("GET", "workshop/{}/".format(self.contentType) + content_id, ttl_hash=get_ttl_hash(5))
+      if getStatus not in (200, 201):
+        return
       view.set_syntax_file("Packages/Avrae Utilities/Draconic.sublime-syntax")
       data = get.json()['data']
       self.name = data['name']
@@ -294,6 +304,8 @@ class workshopContentGet(sublime_plugin.WindowCommand):
     if not alias.get('parent_id'):
       return curName
     get, getStatus = avraeREST("GET", "workshop/alias/" + alias.get('parent_id'), ttl_hash=get_ttl_hash(5))
+    if getStatus not in (200, 201):
+      return curName
     return self.determineAliasFullName(get.json()['data'], curName)
 
 
@@ -329,6 +341,8 @@ class workshopContentUpdate(sublime_plugin.WindowCommand):
       view = self.window.active_view()
       if self.key == 'code':
         get, getStatus = avraeREST("post", endpoint = "workshop/{}/".format(self.contentType) + content_id + '/code', payload = json.dumps({"content": self.payload}), ttl_hash=get_ttl_hash(5))
+        if getStatus not in (200, 201):
+          return
         self.version = get.json()['data']['version']
         get, getStatus = avraeREST("put", endpoint = "workshop/{}/".format(self.contentType) + content_id + '/active-code', payload = json.dumps({"version": self.version}), ttl_hash=get_ttl_hash(5)) 
       elif self.key == 'docs':
@@ -372,8 +386,17 @@ class workshopContentUpdate(sublime_plugin.WindowCommand):
           </ul>'''.format(getStatus, self.collection_name, self.contentType.title(), self.name, self.id), max_width=600)
 
 
-@lru_cache()
 def avraeREST(type: str, endpoint: str, payload: str = None, ttl_hash = None):
+  # Catch transport errors outside the cached function so a retry can succeed.
+  try:
+    return _cached_request(type, endpoint, payload, ttl_hash)
+  except requests.exceptions.RequestException as error:
+    sublime.status_message("Avrae request failed: {}".format(error.__class__.__name__))
+    return None, 0
+
+
+@lru_cache()
+def _cached_request(type, endpoint, payload, ttl_hash):
   del ttl_hash
   if payload is None:
     payload = ""
@@ -381,16 +404,14 @@ def avraeREST(type: str, endpoint: str, payload: str = None, ttl_hash = None):
   headers['Authorization'] = token
   url = '/'.join(["https://api.avrae.io", endpoint]).strip('/')
 
-  try:
-    request = requests.request(type.upper(), url , headers=headers, data = payload)
-    requestStatus = request.status_code
-  except:
-    if requestStatus==403:
-      print("Unsuccessfully {}: {} - Double check your token".format(type.upper(), endpoint), requestStatus)
-      view.show_popup("<b>Something went wrong - Status Code 403</b><br>Double check your token.", max_width=600)
-    if requestStatus==404:
-      print("Unsuccessfully {}: {} - Invalid endpoint".format(type.upper(), endpoint), requestStatus)
-      view.show_popup("<b>Something went wrong - Status Code 404</b><br>Invalid ID", max_width=600)
+  request = requests.request(type.upper(), url, headers=headers, data=payload)
+  requestStatus = request.status_code
+  if requestStatus == 403:
+    sublime.status_message("Avrae: access denied (403)")
+  elif requestStatus == 404:
+    sublime.status_message("Avrae: invalid ID (404)")
+  elif requestStatus not in (200, 201):
+    sublime.status_message("Avrae request failed (HTTP {})".format(requestStatus))
 
   if requestStatus in (200, 201):
     print("Successfully {}: {}".format(type.upper(), endpoint), requestStatus)
@@ -448,6 +469,8 @@ class avraeCollectWorkshopData(sublime_plugin.WindowCommand):
             get, getStatus = avraeREST(
                 "GET", "workshop/explore?order=newest&page=" + str(page), ttl_hash=get_ttl_hash(10)
             )
+            if getStatus not in (200, 201):
+                return
             if not get.json()["data"]:
                 break
             collections_get, collections_status = avraeREST(
@@ -455,6 +478,8 @@ class avraeCollectWorkshopData(sublime_plugin.WindowCommand):
                 "workshop/collection/batch?c=" + ",".join(get.json()["data"]),
                 ttl_hash=get_ttl_hash(10),
             )
+            if collections_status not in (200, 201):
+                return
             collections += collections_get.json()["data"]
 
         out = {}
@@ -481,6 +506,8 @@ class avraeCollectWorkshopData(sublime_plugin.WindowCommand):
                   "customizations/gvars/{}".format(gvar_id),
                   ttl_hash=get_ttl_hash(5),
               )
+              if getStatus not in (200, 201):
+                  return
               newPayload = get.json()
               newPayload.update({"value": json.dumps(chunk, separators=(',', ':'))})
               post, postStatus = avraeREST(
@@ -531,6 +558,8 @@ class collectionGetContent(sublime_plugin.WindowCommand):
     if text:
       view = self.window.active_view()
       get, getStatus = avraeREST("GET", "workshop/collection/" + text + '/full', ttl_hash=get_ttl_hash(5))
+      if getStatus not in (200, 201):
+        return
       view.set_syntax_file("Packages/Avrae Utilities/Draconic.sublime-syntax")
       self.data = get.json()['data']
       id_dict = {"name": self.data['name'], 
